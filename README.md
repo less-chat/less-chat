@@ -90,6 +90,28 @@ Everything here happens at
 [developers.facebook.com](https://developers.facebook.com). Log in with the
 Facebook account that will own the app.
 
+> **App created since late October 2026?** Meta no longer offers *API setup
+> with Instagram login* to new apps: the use case only shows *API setup with
+> Unified login* and *API setup with Facebook login*. Use Unified login:
+>
+> 1. Connect a **business portfolio** to the app (Meta requires one).
+> 2. **Facebook Login for Business → Configurations → Create configuration**:
+>    login variation **General**, access token **System-user access token**
+>    with expiry **Never**, assets **Instagram accounts** only, permissions
+>    `instagram_basic`, `instagram_manage_comments`,
+>    `instagram_manage_messages`. Copy the **configuration id**.
+> 3. Set `META_LOGIN_CONFIG_ID` to it, and put the app's own **App ID** and
+>    **App secret** (top of the dashboard / *App settings → Basic*) in
+>    `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET`.
+> 4. Add `<APP_URL>/api/auth/instagram/callback` under **Facebook Login for
+>    Business → Settings → Valid OAuth Redirect URIs**.
+> 5. Set the privacy policy (`<APP_URL>/privacy`) and data deletion
+>    (`<APP_URL>/data-deletion`) URLs and switch the app to **Live**: Meta
+>    only delivers real comment webhooks to Live apps.
+>
+> The token never expires, so the `refresh-token` cron skips itself. The
+> rest of this guide applies unchanged.
+
 ### 4a. Create the app
 
 1. **My Apps → Create App**.
@@ -199,6 +221,7 @@ Fill in `.env.local`:
 | `CRON_SECRET` | `openssl rand -hex 32` |
 | `DATABASE_URL` | Step 3 |
 | `APP_URL` | `http://localhost:3000` for now; your Vercel URL after Step 6 |
+| `META_LOGIN_CONFIG_ID` | Unified login only (apps created since late October 2026): the login configuration id. Leave unset for Instagram Login. |
 
 Generate the three secrets:
 
