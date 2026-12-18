@@ -52,7 +52,7 @@ export async function GET(request: NextRequest) {
     // dashboard, so it must not block login.
     let webhookSubscribed = false;
     try {
-      const result = await subscribeWebhooks(token);
+      const result = await subscribeWebhooks(token, igUserId);
       webhookSubscribed = Boolean(result.success);
     } catch (error) {
       console.error("[auth] webhook subscription failed", error);

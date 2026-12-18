@@ -4,6 +4,7 @@ import { account, db } from "@/db";
 import { accessTokenFor } from "@/lib/account";
 import { isAuthorizedCron } from "@/lib/cron-auth";
 import { encrypt } from "@/lib/crypto";
+import { env } from "@/lib/env";
 import { refreshLongLivedToken } from "@/lib/instagram/oauth";
 
 export const runtime = "nodejs";
@@ -23,6 +24,12 @@ const RENEW_WITHIN_MS = 10 * 24 * 60 * 60 * 1000;
 export async function GET(request: NextRequest) {
   if (!isAuthorizedCron(request)) {
     return new NextResponse("Unauthorized", { status: 401 });
+  }
+
+  // Unified login tokens never expire, and Meta's refresh endpoint is
+  // Instagram Login only.
+  if (env.isUnifiedLogin) {
+    return NextResponse.json({ skipped: "Unified login tokens do not expire" });
   }
 
   const accounts = await db.select().from(account);

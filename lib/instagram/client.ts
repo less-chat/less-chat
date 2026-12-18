@@ -1,8 +1,27 @@
 import "server-only";
+import { env } from "@/lib/env";
 import type { IgMedia } from "./types";
 
-const API_VERSION = "v23.0";
-const BASE = `https://graph.instagram.com/${API_VERSION}`;
+export const API_VERSION = "v23.0";
+
+/**
+ * Instagram Login tokens talk to graph.instagram.com. Unified login hands out
+ * a system-user token, which only graph.facebook.com accepts.
+ */
+function base(): string {
+  const host = env.isUnifiedLogin ? "graph.facebook.com" : "graph.instagram.com";
+  return `https://${host}/${API_VERSION}`;
+}
+
+/**
+ * The node that owns the account's media, conversations and webhook
+ * subscription. An Instagram Login token *is* the account, so `/me` works. A
+ * Unified login token belongs to a system user, so `/me` would be that system
+ * user and the account has to be named by id.
+ */
+function owner(igUserId: string): string {
+  return env.isUnifiedLogin ? `/${igUserId}` : "/me";
+}
 
 /**
  * An error carrying Meta's own error code, so callers can distinguish
@@ -35,7 +54,7 @@ async function call<T>(
   init: RequestInit & { params?: Record<string, string> } = {},
 ): Promise<T> {
   const { params, ...rest } = init;
-  const url = new URL(`${BASE}${path}`);
+  const url = new URL(`${base()}${path}`);
   for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, v);
 
   const res = await fetch(url, { ...rest, cache: "no-store" });
@@ -53,9 +72,16 @@ async function call<T>(
   return json as T;
 }
 
+interface Profile {
+  user_id: string;
+  username: string;
+  profile_picture_url?: string;
+}
+
 /** Profile of the connected account. */
-export function getMe(token: string) {
-  return call<{ user_id: string; username: string; profile_picture_url?: string }>("/me", {
+export async function getMe(token: string): Promise<Profile> {
+  if (env.isUnifiedLogin) return getAssignedAccount(token);
+  return call<Profile>("/me", {
     params: {
       fields: "user_id,username,profile_picture_url",
       access_token: token,
@@ -63,9 +89,44 @@ export function getMe(token: string) {
   });
 }
 
+/**
+ * Unified login: the Instagram account is a business asset the person ticked
+ * on Meta's consent screen, granted to the token's system user. Takes the
+ * first one, since this app connects a single account.
+ */
+async function getAssignedAccount(token: string): Promise<Profile> {
+  const { data } = await call<{ data?: { id: string; username?: string }[] }>(
+    "/me/assigned_instagram_accounts",
+    { params: { fields: "id,username", access_token: token } },
+  );
+  const first = data?.find((a) => a.id);
+  if (!first) {
+    throw new Error(
+      "No Instagram account was shared with Lesschat. Log in again and tick your Instagram account on Meta's account screen.",
+    );
+  }
+
+  // The picture is cosmetic, so a field Meta refuses must not block login.
+  let picture: string | undefined;
+  try {
+    const details = await call<{ profile_picture_url?: string }>(`/${first.id}`, {
+      params: { fields: "profile_picture_url", access_token: token },
+    });
+    picture = details.profile_picture_url;
+  } catch (error) {
+    console.error("[instagram] profile picture lookup failed", error);
+  }
+
+  return {
+    user_id: String(first.id),
+    username: first.username ?? String(first.id),
+    profile_picture_url: picture,
+  };
+}
+
 /** Recent media, for the automation builder's post picker. */
-export function getMedia(token: string, limit = 50) {
-  return call<{ data: IgMedia[] }>("/me/media", {
+export function getMedia(token: string, igUserId: string, limit = 50) {
+  return call<{ data: IgMedia[] }>(`${owner(igUserId)}/media`, {
     params: {
       fields: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp",
       limit: String(limit),
@@ -80,8 +141,8 @@ export function getMedia(token: string, limit = 50) {
  * Done automatically at login so the Meta dashboard never has to be touched
  * again after the initial app setup.
  */
-export function subscribeWebhooks(token: string) {
-  return call<{ success: boolean }>("/me/subscribed_apps", {
+export function subscribeWebhooks(token: string, igUserId: string) {
+  return call<{ success: boolean }>(`${owner(igUserId)}/subscribed_apps`, {
     method: "POST",
     params: {
       subscribed_fields: "comments,messages",
@@ -146,8 +207,8 @@ interface ConversationsResponse {
  * are retrievable — anything older errors out. The Inbox therefore mirrors
  * messages into Postgres as webhooks arrive rather than relying on this.
  */
-export function getConversations(token: string, limit = 50) {
-  return call<ConversationsResponse>("/me/conversations", {
+export function getConversations(token: string, igUserId: string, limit = 50) {
+  return call<ConversationsResponse>(`${owner(igUserId)}/conversations`, {
     params: {
       platform: "instagram",
       fields: "id,updated_time,participants,messages{id,created_time,from,message}",

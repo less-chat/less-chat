@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
   let posts = 0;
 
   try {
-    const { data } = await getConversations(token);
+    const { data } = await getConversations(token, acct.igUserId);
 
     for (const thread of data ?? []) {
       const other = thread.participants?.data?.find((p) => p.id !== acct.igUserId);
@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const { data } = await getMedia(token);
+    const { data } = await getMedia(token, acct.igUserId);
     for (const media of data ?? []) {
       const values = {
         id: media.id,

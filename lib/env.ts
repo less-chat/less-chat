@@ -16,6 +16,21 @@ function required(name: string): string {
 }
 
 export const env = {
+  /**
+   * The login configuration id of a Meta app on Unified login (Facebook Login
+   * for Business). Meta has only offered Unified login to apps created since
+   * late October 2026; older apps on Instagram Login leave this unset.
+   *
+   * When set, INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET hold the Meta app's
+   * own App ID and App secret (top of the app dashboard), not an Instagram
+   * app id/secret.
+   */
+  get loginConfigId() {
+    return (process.env.META_LOGIN_CONFIG_ID ?? "").trim();
+  },
+  get isUnifiedLogin() {
+    return this.loginConfigId !== "";
+  },
   get instagramAppId() {
     return required("INSTAGRAM_APP_ID");
   },
