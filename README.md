@@ -26,6 +26,7 @@ Meta and shape the whole design:
 | One private reply per comment, ever | `comment_event.comment_id` is UNIQUE — duplicate webhooks cannot double-send |
 | Must be sent within 7 days | Events carry `expires_at`; past it they are marked `dead`, not retried |
 | Account must be Professional | Checked at login by Instagram itself |
+| Account must allow connected tools to message | Instagram setting *Allow access to messages*; without it every DM fails with error `#200` (see [Troubleshooting](#troubleshooting)) |
 | 2 messaging calls/sec per account | The retry sweeper paces itself at ~550ms |
 
 ---
@@ -89,6 +90,12 @@ environment variables automatically, which saves you re-entering it in Step 7.
 Everything here happens at
 [developers.facebook.com](https://developers.facebook.com). Log in with the
 Facebook account that will own the app.
+
+> **Meta app created since late October 2026?** Meta no longer offers *API
+> setup with Instagram login* to new apps: the Instagram use case only shows
+> *API setup with Unified login* and *API setup with Facebook login*. Follow
+> [Unified login](#unified-login-meta-apps-created-since-late-october-2026)
+> instead of steps 4b–4g and 8a–8b. Everything else in this guide is the same.
 
 ### 4a. Create the app
 
@@ -199,6 +206,7 @@ Fill in `.env.local`:
 | `CRON_SECRET` | `openssl rand -hex 32` |
 | `DATABASE_URL` | Step 3 |
 | `APP_URL` | `http://localhost:3000` for now; your Vercel URL after Step 6 |
+| `META_LOGIN_CONFIG_ID` | Unified login only (apps created since late October 2026): the login configuration id. Leave unset for Instagram Login. |
 
 Generate the three secrets:
 
@@ -331,6 +339,143 @@ running, the 60-day token lapses and every automation silently dies.**
 
 ---
 
+## Unified login (Meta apps created since late October 2026)
+
+In late October 2026 Meta stopped offering **Instagram Login** to new apps. A
+new app's Instagram use case shows:
+
+> *API setup with Instagram login is not available for newer apps. Your app
+> uses API setup with Unified login instead.*
+
+**Unified login** is Facebook Login for Business driven by a *login
+configuration*. Lesschat supports both: setting `META_LOGIN_CONFIG_ID` switches
+it to Unified login, and leaving it unset keeps Instagram Login exactly as
+before. What changes under the hood:
+
+| | Instagram Login (older apps) | Unified login (new apps) |
+|---|---|---|
+| Login page | `instagram.com/oauth/authorize` with scopes | `facebook.com/dialog/oauth` with a `config_id` |
+| App credentials | The *Instagram* app ID and secret | The Meta app's own **App ID** and **App secret** |
+| Token | 60-day token, refreshed daily by cron | System-user token that **never expires** |
+| API host | `graph.instagram.com` | `graph.facebook.com` |
+| The connected account | `/me` | `/me/assigned_instagram_accounts`, then named by id |
+| Needs a business portfolio | No | **Yes** |
+| Real comment webhooks | Development mode with a tester | Only once the app is **Live** |
+
+These replace steps 4b–4g and 8a–8b. Steps 1–3, 5–7, 9 and 10 are unchanged.
+
+### U1. Instagram: allow outside tools to DM
+
+In the Instagram app: **Settings and activity → Messages and story replies →
+Message controls → Connected tools → Allow access to messages → on**. Without
+it the public reply still posts, but every DM fails with *"(#200) The account
+owner has disabled access to Instagram Direct Messaging Outside of Instagram
+App"*. (This applies to Instagram Login too.)
+
+### U2. Create the app, with a business portfolio
+
+1. **My Apps → Create App.** Name it anything without "Instagram", "Insta",
+   "IG" or "FB".
+2. **Use case:** on the **All** tab, **Manage messaging & content on
+   Instagram**.
+3. **Business:** connect a **business portfolio**, or create one here. Unified
+   login requires one.
+4. Put your Instagram account in that portfolio: at
+   [business.facebook.com/settings](https://business.facebook.com/settings),
+   **Accounts → Instagram accounts → Add**, then **Users → People → you →
+   Assign assets → Instagram accounts → full control**. (If the account
+   already belongs to another portfolio, pick that one at login instead.)
+
+### U3. Create the login configuration
+
+1. **Use cases → Customize** (Instagram use case) → **API setup with Unified
+   login**. Not *API setup with Facebook login*.
+2. Under **Configure your app**, click **Create new configuration** and
+   confirm. Meta's preset is login variation **General**, a **system-user
+   access token** that **never expires**, assets **Instagram accounts** (+ ad
+   accounts) and permissions `instagram_basic`, `instagram_manage_comments`,
+   `instagram_manage_messages` (+ some ads and publishing permissions). The
+   preset can't be edited; Lesschat only uses the three Instagram permissions.
+3. Copy the **configuration ID**.
+
+### U4. Environment variables
+
+In Step 5, set:
+
+| Variable | Value on Unified login |
+|---|---|
+| `INSTAGRAM_APP_ID` | The Meta app's **App ID** (*App settings → Basic*) |
+| `INSTAGRAM_APP_SECRET` | The Meta app's **App secret** |
+| `META_LOGIN_CONFIG_ID` | The configuration ID from U3 |
+
+The variable names are kept from Instagram Login so existing deployments don't
+break.
+
+### U5. Redirect URI (after deploying, Step 7)
+
+**Facebook Login for Business → Settings → Valid OAuth Redirect URIs**:
+`https://your-app.vercel.app/api/auth/instagram/callback`. Use the production
+domain (*Vercel → Settings → Domains*), not a deployment or branch URL: those
+are behind Vercel's Deployment Protection, and Meta can't reach them.
+
+### U6. Webhook
+
+In **API setup with Unified login → Configure webhooks**: callback URL
+`https://your-app.vercel.app/api/webhooks/instagram`, your
+`WEBHOOK_VERIFY_TOKEN`, **Verify and save**, then subscribe the **`comments`**
+and **`messages`** fields.
+
+The dashboard can accept the callback and still leave the field list empty, in
+which case Meta sends nothing. Check, with the values from `.env`:
+
+```bash
+export $(grep -E '^(INSTAGRAM_APP_ID|INSTAGRAM_APP_SECRET|WEBHOOK_VERIFY_TOKEN|APP_URL)=' .env | xargs)
+curl -sG "https://graph.facebook.com/v23.0/$INSTAGRAM_APP_ID/subscriptions" \
+  --data-urlencode "access_token=$INSTAGRAM_APP_ID|$INSTAGRAM_APP_SECRET"
+```
+
+You want `"active":true` and `fields` listing `comments` and `messages`. If
+not, subscribe through the API (`APP_URL` must be the production URL):
+
+```bash
+curl -s -X POST "https://graph.facebook.com/v23.0/$INSTAGRAM_APP_ID/subscriptions" \
+  --data-urlencode "object=instagram" \
+  --data-urlencode "callback_url=$APP_URL/api/webhooks/instagram" \
+  --data-urlencode "fields=comments,messages" \
+  --data-urlencode "verify_token=$WEBHOOK_VERIFY_TOKEN" \
+  --data-urlencode "access_token=$INSTAGRAM_APP_ID|$INSTAGRAM_APP_SECRET"
+```
+
+### U7. Privacy pages and Live mode
+
+On Unified login, Meta delivers real comment webhooks **only to Live apps**,
+and an app can't go Live without a privacy policy. Lesschat now serves both
+pages Meta asks for:
+
+1. **App settings → Basic:** **Privacy Policy URL**
+   `https://your-app.vercel.app/privacy`, **Data deletion instructions URL**
+   `https://your-app.vercel.app/data-deletion`, a **Category**, and an icon if
+   asked. Save.
+2. Switch **App mode** to **Live**.
+
+No App Review is needed for your own account: the permissions are only
+requested from people with a role on the app.
+
+### U8. Logging in
+
+**Continue with Instagram** now opens Meta's Unified login screens:
+
+1. **Choose a business portfolio:** the one that contains your Instagram
+   account (U2).
+2. **Enter business information for new assets:** Meta offers to create an ad
+   account because the preset includes ad accounts. Fill it in; it costs
+   nothing and Lesschat never uses it.
+3. **Tick your Instagram account** and approve.
+
+The token never expires, so the daily `refresh-token` cron skips itself.
+
+---
+
 ## Local development
 
 ```bash
@@ -364,6 +509,12 @@ tunnel.
 | Basic Settings page blank / won't save | Known Meta bug — submit the URLs via App Review instead (Step 4g) |
 | Webhook or cron returns 401 from Vercel | Vercel **Deployment Protection** is on — disable it for production, or Meta and GitHub Actions cannot reach the endpoints |
 | `pnpm db:migrate` says `url: undefined` | You only have `.env.local`; drizzle-kit reads `.env` (Step 6) |
+| No *API setup with Instagram login* in the dashboard | Your app is newer than late October 2026: use [Unified login](#unified-login-meta-apps-created-since-late-october-2026) |
+| "Continue with Instagram" shows a 500 error | A variable is missing in Vercel, most often `APP_URL`. Redeploy after adding it |
+| "No Instagram account was shared with Lesschat" | Unified login: you didn't tick the account on Meta's asset screen, or picked a portfolio that doesn't contain it (U2, U8) |
+| Your Instagram account isn't listed on the login screen | Unified login: it isn't in the portfolio you picked (U2) |
+| Unified login: nothing ever fires | App still in Development mode (U7), or the webhook fields didn't save (U6) |
+| Public reply posts, DM fails with *"(#200) The account owner has disabled access to Instagram Direct Messaging Outside of Instagram App"* | Turn on **Allow access to messages** in Instagram (U1). That comment's DM is marked dead; test with a new comment |
 
 ---
 
@@ -389,8 +540,10 @@ and eventually disables slow endpoints. Durability comes from the
 | `app/api/webhooks/instagram/route.ts` | Receives events. The critical file. |
 | `lib/automation/matcher.ts` | Keyword and scope matching. Pure, fully unit-tested. |
 | `lib/automation/processor.ts` | Fires the reply and the DM; writes the activity log. |
-| `lib/instagram/client.ts` | Graph API calls. |
-| `lib/instagram/oauth.ts` | Business Login and the 60-day token lifecycle. |
+| `lib/instagram/client.ts` | Graph API calls, on `graph.instagram.com` or `graph.facebook.com` depending on the login. |
+| `lib/instagram/oauth.ts` | Login: Instagram Login (60-day token lifecycle) or Unified login (permanent system-user token). |
+| `lib/env.ts` | Environment variables; `META_LOGIN_CONFIG_ID` switches the login mode. |
+| `app/privacy`, `app/data-deletion` | Public pages Meta requires before an app can go Live. |
 | `db/schema.ts` | Drizzle schema. |
 
 ### Cron jobs
@@ -399,7 +552,7 @@ and eventually disables slow endpoints. Durability comes from the
 |---|---|---|
 | every 2–5 min | `process-events` | Retries failed sends within the 7-day window |
 | every 15 min | `sync-inbox` | Backfills DM threads and refreshes the post picker |
-| daily 04:00 | `refresh-token` | Renews the 60-day token — **if this stops, everything silently stops** |
+| daily 04:00 | `refresh-token` | Instagram Login: renews the 60-day token — **if this stops, everything silently stops**. Unified login: skips itself, the token never expires |
 
 ---
 
