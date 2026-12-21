@@ -42,17 +42,20 @@ jobs:
           [ "$code" = "200" ]
 
   # Keeps this workflow's schedule from being auto-disabled after 60 days of
-  # repo inactivity. Runs weekly, well inside the window; re-enables the
-  # workflow via the API (GITHUB_TOKEN) and only commits a no-op if needed.
+  # repo inactivity. Runs weekly, well inside the window, and re-enables the
+  # workflow through the GitHub API, which resets the inactivity timer.
+  # (This used gautamkrishnar/keepalive-workflow, which GitHub has since
+  # blocked, so the job failed with "Repository access blocked".)
   keepalive:
     if: github.event_name == 'schedule' && github.event.schedule == '0 6 * * 1'
     runs-on: ubuntu-latest
     permissions:
       actions: write
-      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: gautamkrishnar/keepalive-workflow@v2
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/cron.yml/enable"
 
   sync-inbox:
     # Only on the 15-minute cron line, or manual dispatch.
